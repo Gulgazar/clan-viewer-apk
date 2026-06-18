@@ -4,15 +4,24 @@ import base64
 import msgpack
 import os
 import platform
+import sys
 
-# Проверка платформы для импорта специфичных библиотек Android
-is_android = platform.system() == 'Android'
-if is_android:
+# ====================== ОПРЕДЕЛЕНИЕ ПЛАТФОРМЫ ======================
+IS_ANDROID = False
+try:
+    if hasattr(sys, 'getandroidapilevel') or platform.system() == 'Android' or 'android' in str(platform.platform()).lower():
+        IS_ANDROID = True
+except:
+    pass
+
+if not IS_ANDROID:
     try:
-        from android.permissions import request_permissions, Permission
-        from android.activity import bind
-    except ImportError:
-        is_android = False
+        if os.environ.get('ANDROID_STORAGE'):
+            IS_ANDROID = True
+    except:
+        pass
+
+print(f"Запуск на платформе: {'Android' if IS_ANDROID else 'Windows/Desktop'}")
 
 COLORS = {
     'bg': '#121212', 'card_bg': '#1e1e24', 'accent': '#ff4757',
@@ -30,50 +39,6 @@ def get_perk_color(level):
     if level >= 20: return COLORS['perk_green']
     return COLORS['perk_gray']
 
-def find_latest_files():
-    # Пути для поиска
-    search_paths = [
-        '/storage/emulated/0/Download',
-        os.path.join(os.path.expanduser('~'), 'Downloads') # Для ПК
-    ]
-    
-    open_files = []
-    closed_files = []
-    dict_files = []
-
-    for path in search_paths:
-        if not os.path.exists(path): 
-            continue
-        try:
-            for root, dirs, files in os.walk(path):
-                for file in files:
-                    fl = file.lower()
-                    full_path = os.path.join(root, file)
-                    try:
-                        mtime = os.path.getmtime(full_path)
-                    except OSError:
-                        continue
-                    
-                    if fl.startswith('openinfo') and fl.endswith('.txt'):
-                        open_files.append((mtime, full_path))
-                    elif fl.startswith('closedinfo') and fl.endswith('.txt'):
-                        closed_files.append((mtime, full_path))
-                    elif fl.startswith('dictionary') and fl.endswith('.txt'):
-                        dict_files.append((mtime, full_path))
-        except PermissionError:
-            # Если нет прав, os.walk может выдать ошибку
-            return None, None, None
-
-    open_files.sort(key=lambda x: x[0], reverse=True)
-    closed_files.sort(key=lambda x: x[0], reverse=True)
-    dict_files.sort(key=lambda x: x[0], reverse=True)
-
-    return (
-        open_files[0][1] if open_files else None,
-        closed_files[0][1] if closed_files else None,
-        dict_files[0][1] if dict_files else None
-    )
-
 def load_dictionary_from_file(path, dictionary):
     if not path or not os.path.exists(path): return
     try:
@@ -87,7 +52,7 @@ def load_dictionary_from_file(path, dictionary):
     except Exception as e:
         print(f"Ошибка Dictionary: {e}")
 
-def main(page: ft.Page):
+async def main(page: ft.Page):
     page.title = "DeadPenguins Clan Viewer"
     page.theme_mode = ft.ThemeMode.DARK
     page.bgcolor = COLORS['bg']
@@ -99,49 +64,18 @@ def main(page: ft.Page):
     dictionary = {}
     clan_name = "Неизвестный клан"
 
-    status_text = ft.Text("Требуется доступ к файлам", size=16, color=COLORS['accent'], text_align=ft.TextAlign.CENTER)
+    status_text = ft.Text(
+        "Автосканирование Downloads...",
+        size=16, color=COLORS['text_sec'], text_align=ft.TextAlign.CENTER
+    )
     players_column = ft.Column(spacing=15, expand=True, scroll=ft.ScrollMode.AUTO)
-
-    def check_and_request_permissions():
-        """Проверяет и запрашивает права на Android"""
-        if is_android:
-            # Проверяем, есть ли уже права (упрощенно, через попытку чтения)
-            test_path = '/storage/emulated/0/Download'
-            if not os.access(test_path, os.R_OK):
-                status_text.value = "Нажмите кнопку ниже, чтобы дать доступ к файлам"
-                status_text.color = COLORS['accent']
-                perm_btn.visible = True
-                load_btn.visible = False
-                page.update()
-                return False
-        return True
-
-    def open_android_settings(e):
-        if is_android:
-            import android
-            intent = android.Intent(
-                action="android.settings.MANAGE_APP_ALL_FILES_ACCESS_PERMISSION",
-                data=f"package:{android.app.getApplicationInfo().packageName}"
-            )
-            android.startActivity(intent)
-            status_text.value = "Включите переключатель 'Разрешить управление всеми файлами' и вернитесь в приложение"
-            page.update()
-
-    def get_bm_value(pid):
-        deck_info = decks_data.get(str(pid))
-        if deck_info and isinstance(deck_info, list) and len(deck_info) > 7:
-            try:
-                return int(deck_info[7][0])
-            except:
-                return 0
-        return 0
 
     def load_data(open_path, closed_path, dict_path):
         nonlocal players_data, decks_data, clan_name
         players_data.clear()
         decks_data.clear()
-        
-        if dict_path:
+
+        if dict_path and os.path.exists(dict_path):
             load_dictionary_from_file(dict_path, dictionary)
 
         if open_path and os.path.exists(open_path):
@@ -174,35 +108,115 @@ def main(page: ft.Page):
                 print(f"Ошибка ClosedInfo: {e}")
 
         if players_data:
-            status_text.value = f"Клан: {clan_name} | Игроков: {len(players_data)} | Файлы найдены!"
+            status_text.value = f"✅ Клан: {clan_name} | Игроков: {len(players_data)}"
             status_text.color = COLORS['text_main']
         else:
-            status_text.value = "Файлы не найдены или повреждены"
+            status_text.value = "❌ Файлы не найдены или повреждены"
             status_text.color = COLORS['accent']
         
         render_players()
         page.update()
 
-    def auto_load_latest(e):
-        if not check_and_request_permissions():
-            return
-            
-        open_p, closed_p, dict_p = find_latest_files()
-        if open_p and closed_p:
-            d_name = os.path.basename(dict_p) if dict_p else "без обновления"
-            status_text.value = f"Поиск... Open/Closed + Словарь ({d_name})"
-            page.update()
-            load_data(open_p, closed_p, dict_p)
+    # ====================== АВТОСКАНИРОВАНИЕ ======================
+    async def auto_scan(e=None):
+        if IS_ANDROID:
+            downloads_dir = "/storage/emulated/0/Download"
         else:
-            status_text.value = "Файлы OpenInfo/ClosedInfo не найдены в Загрузках (проверьте права доступа!)"
+            downloads_dir = os.path.join(os.path.expanduser("~"), "Downloads")
+
+        status_text.value = f"Сканируем {downloads_dir}..."
+        page.update()
+
+        candidates = {"open": None, "closed": None, "dict": None}
+        latest_time = {"open": 0, "closed": 0, "dict": 0}
+
+        try:
+            for root, dirs, files in os.walk(downloads_dir):
+                for file in files:
+                    name_lower = file.lower()
+                    full_path = os.path.join(root, file)
+                    try:
+                        mtime = os.path.getmtime(full_path)
+                    except:
+                        continue
+
+                    if name_lower.startswith('openinfo') and name_lower.endswith('.txt') and mtime > latest_time["open"]:
+                        latest_time["open"] = mtime
+                        candidates["open"] = full_path
+                    elif name_lower.startswith('closedinfo') and name_lower.endswith('.txt') and mtime > latest_time["closed"]:
+                        latest_time["closed"] = mtime
+                        candidates["closed"] = full_path
+                    elif name_lower.startswith('dictionary') and name_lower.endswith('.txt') and mtime > latest_time["dict"]:
+                        latest_time["dict"] = mtime
+                        candidates["dict"] = full_path
+
+            if candidates["open"] and candidates["closed"]:
+                load_data(candidates["open"], candidates["closed"], candidates["dict"])
+            else:
+                status_text.value = "❌ Не найдены OpenInfo + ClosedInfo.\nНа Windows используйте автосканирование."
+                status_text.color = COLORS['accent']
+                page.update()
+        except Exception as ex:
+            status_text.value = f"Ошибка сканирования: {ex}"
             status_text.color = COLORS['accent']
             page.update()
 
+    # ====================== FILE PICKER (только для Android) ======================
+    async def pick_files(e):
+        if not IS_ANDROID:
+            status_text.value = "❌ Выбор файлов вручную работает только на Android.\nИспользуйте автосканирование на Windows."
+            status_text.color = COLORS['accent']
+            page.update()
+            return
+
+        # Для Android
+        picker = ft.FilePicker()
+        page.overlay.append(picker)
+        page.update()
+
+        files = await picker.pick_files(
+            allow_multiple=True,
+            allowed_extensions=["txt"],
+            dialog_title="Выберите OpenInfo*, ClosedInfo* и Dictionary*"
+        )
+        
+        if not files:
+            return
+
+        open_path = closed_path = dict_path = None
+        for f in files:
+            name = f.name.lower()
+            if name.startswith('openinfo') and name.endswith('.txt'):
+                open_path = f.path
+            elif name.startswith('closedinfo') and name.endswith('.txt'):
+                closed_path = f.path
+            elif name.startswith('dictionary') and name.endswith('.txt'):
+                dict_path = f.path
+
+        if open_path and closed_path:
+            status_text.value = "Обработка файлов..."
+            page.update()
+            load_data(open_path, closed_path, dict_path)
+        else:
+            status_text.value = "❌ Нужно выбрать OpenInfo + ClosedInfo"
+            status_text.color = COLORS['accent']
+            page.update()
+
+    # ====================== РЕНДЕР ======================
     def render_players():
         players_column.controls.clear()
         if not players_data:
             return
-        
+
+        def get_bm_value(pid):
+            deck_info = decks_data.get(str(pid))
+            if deck_info and isinstance(deck_info, list) and len(deck_info) > 7:
+                try:
+                    return int(deck_info[7][0])
+                except:
+                    return 0
+            return 0
+
         sorted_players = sorted(players_data.items(), key=lambda x: get_bm_value(x[0]), reverse=True)
         
         for pid, pinfo in sorted_players:
@@ -219,117 +233,71 @@ def main(page: ft.Page):
                     cards_obj = deck_wrapper[1]
                     for card_id, c_info in cards_obj.items():
                         if not isinstance(c_info, dict): continue
-                        
                         perks_col = ft.Column(spacing=2)
                         perks = c_info.get('Perks', [])
-                        
                         for i in range(5):
                             if i < len(perks):
                                 p = perks[i]
                                 p_name = dictionary.get(str(p.get('PerkDefId', 0)), str(p.get('PerkDefId', 0)))
                                 p_lvl = p.get('PerkLevel', 0)
                                 perks_col.controls.append(
-                                    ft.Row([
-                                        ft.Text(p_name, size=10, color=COLORS['text_sec'], expand=True),
-                                        ft.Text(f"L{p_lvl}", size=10, weight=ft.FontWeight.BOLD, color=get_perk_color(p_lvl))
-                                    ], spacing=5)
+                                    ft.Row([ft.Text(p_name, size=10, color=COLORS['text_sec'], expand=True),
+                                            ft.Text(f"L{p_lvl}", size=10, weight=ft.FontWeight.BOLD, color=get_perk_color(p_lvl))], spacing=5)
                                 )
                             else:
                                 perks_col.controls.append(ft.Text("—", size=10, color=COLORS['text_sec']))
                         
                         card_frame = ft.Container(
                             content=ft.Column([
-                                ft.Row([
-                                    ft.Text(dictionary.get(str(card_id), str(card_id)), size=11, weight=ft.FontWeight.BOLD, color=COLORS['text_main'], expand=True),
-                                    ft.Text(f"Lvl: {c_info.get('Level', '?')}", size=11, color=COLORS['text_main'])
-                                ], spacing=5),
+                                ft.Row([ft.Text(dictionary.get(str(card_id), str(card_id)), size=11, weight=ft.FontWeight.BOLD, color=COLORS['text_main'], expand=True),
+                                        ft.Text(f"Lvl: {c_info.get('Level', '?')}", size=11, color=COLORS['text_main'])], spacing=5),
                                 perks_col
                             ], spacing=5),
-                            bgcolor='#16161a',
-                            border_radius=6,
-                            border=ft.Border(top=ft.BorderSide(1, '#2a2a32'), bottom=ft.BorderSide(1, '#2a2a32'), left=ft.BorderSide(1, '#2a2a32'), right=ft.BorderSide(1, '#2a2a32')),
-                            padding=9,
-                            width=160
+                            bgcolor='#16161a', border_radius=6, border=ft.Border.all(1, '#2a2a32'), padding=9, width=160
                         )
                         cards_row.controls.append(card_frame)
 
             player_card = ft.Container(
                 content=ft.Column([
-                    ft.Row([
-                        ft.Text(display_name, size=16, weight=ft.FontWeight.BOLD, color=COLORS['text_main'] if display_name != name else COLORS['accent'], expand=True),
-                        ft.Text(f"БМ: {bm_val}", size=14, weight=ft.FontWeight.BOLD, color='#ffa502'),
-                        ft.Text(f"ID: {pid}", size=12, color=COLORS['text_sec'])
-                    ], spacing=10, vertical_alignment=ft.CrossAxisAlignment.CENTER),
+                    ft.Row([ft.Text(display_name, size=16, weight=ft.FontWeight.BOLD, color=COLORS['text_main'] if display_name != name else COLORS['accent'], expand=True),
+                            ft.Text(f"БМ: {bm_val}", size=14, weight=ft.FontWeight.BOLD, color='#ffa502'),
+                            ft.Text(f"ID: {pid}", size=12, color=COLORS['text_sec'])], spacing=10, vertical_alignment=ft.CrossAxisAlignment.CENTER),
                     ft.Divider(height=1, color=COLORS['border']),
                     cards_row
                 ], spacing=10),
-                bgcolor=COLORS['card_bg'],
-                border_radius=8,
-                border=ft.Border(top=ft.BorderSide(1, COLORS['border']), bottom=ft.BorderSide(1, COLORS['border']), left=ft.BorderSide(1, COLORS['border']), right=ft.BorderSide(1, COLORS['border'])),
-                padding=14
+                bgcolor=COLORS['card_bg'], border_radius=8, border=ft.Border.all(1, COLORS['border']), padding=14
             )
             players_column.controls.append(player_card)
 
     def open_dict_editor(e):
-        dict_text = ft.TextField(
-            multiline=True,
-            expand=True,
-            bgcolor=COLORS['input_bg'],
-            color=COLORS['text_main'],
-            value="\n".join([f"{k}={v}" for k, v in sorted(dictionary.items(), key=lambda x: int(x[0]) if str(x[0]).lstrip('-').isdigit() else 999999)])
-        )
-        
-        def close_dlg():
-            dlg.open = False
-            page.update()
-
-        def save_dict(e):
-            dictionary.clear()
-            for line in dict_text.value.split('\n'):
-                if '=' in line:
-                    k, v = line.split('=', 1)
-                    k, v = k.strip(), v.strip()
-                    if k and v:
-                        dictionary[k] = v
-            close_dlg()
-            render_players()
-            page.update()
-
-        dlg = ft.AlertDialog(
-            title=ft.Text("Редактор словаря"),
-            content=ft.Container(content=dict_text, width=600, height=500),
-            actions=[
-                ft.TextButton(
-                    "Сохранить",
-                    on_click=save_dict,
-                    style=ft.ButtonStyle(bgcolor=COLORS['accent'], color=COLORS['text_main'])
-                ),
-                ft.TextButton("Закрыть", on_click=lambda _: close_dlg())
-            ]
-        )
-        page.overlay.append(dlg)
-        dlg.open = True
+        # Простая заглушка — работает на обеих платформах
+        status_text.value = "Редактор словаря пока в разработке"
+        status_text.color = COLORS['accent']
         page.update()
 
-    # Кнопки управления
-    perm_btn = ft.ElevatedButton("Дать доступ к файлам", bgcolor="#2196F3", color=COLORS['text_main'], on_click=open_android_settings, visible=False)
-    load_btn = ft.Button("Загрузить последние", bgcolor="#2ed573", color=COLORS['text_main'], on_click=auto_load_latest)
+    # Кнопки
+    scan_btn = ft.Button("Автосканировать Downloads", bgcolor=COLORS['perk_blue'], color=COLORS['text_main'], on_click=lambda e: page.run_task(auto_scan))
+    
+    pick_btn = ft.Button(
+        "Выбрать файлы вручную", 
+        bgcolor="#2ed573" if IS_ANDROID else COLORS['perk_gray'], 
+        color=COLORS['text_main'],
+        disabled=not IS_ANDROID,
+        on_click=pick_files
+    )
+    
     dict_btn = ft.Button("Редактор словаря", bgcolor=COLORS['accent'], color=COLORS['text_main'], on_click=open_dict_editor)
 
     page.add(
         ft.Column([
             ft.Text("DeadPenguins Clan Viewer", size=24, weight=ft.FontWeight.BOLD, color=COLORS['text_main'], text_align=ft.TextAlign.CENTER),
             status_text,
-            ft.Row([
-                perm_btn,
-                load_btn,
-                dict_btn
-            ], alignment=ft.MainAxisAlignment.CENTER, spacing=15),
+            ft.Row([scan_btn, pick_btn, dict_btn], alignment=ft.MainAxisAlignment.CENTER, spacing=10, wrap=True),
             players_column
         ], expand=True, spacing=15)
     )
-    
-    # При старте проверяем права
-    check_and_request_permissions()
+
+    # Автозапуск
+    page.run_task(auto_scan)
 
 ft.run(main)
