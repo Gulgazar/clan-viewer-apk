@@ -27,4 +27,4 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: DeadPenguins-Clan-Viewer
-          path: build/apk/app-release.apk
+          path: build/apk/dp-clan-viewer.apk
